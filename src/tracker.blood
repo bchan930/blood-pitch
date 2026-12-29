@@ -2,7 +2,6 @@
 namespace pitch
 
 /// Settings for `Tracker`.
-@derive(Copy)
 pub struct TrackerOptions {
     pub detect: Options = .{}
     /// Samples per analysis. Raised to `window_size` if it is less.
@@ -48,10 +47,11 @@ pub struct Tracker {
 /// Pitches in the median that smooths `Tracker.pitch`.
 const SMOOTH: u64 = 5
 
+/// A tracker that has heard nothing yet.
 pub fn Tracker.new(sample_rate: f64, options: TrackerOptions) -> Tracker {
     let size: u64 = std.num.max(std.num.max(options.window, window_size(sample_rate, options.detect)), 1)
     .{
-        sample_rate, options, ring: Vec.filled(size, 0.0), window: Vec.filled(size, 0.0), head: 0, seen: 0,
+        sample_rate, options: options.clone(), ring: Vec.filled(size, 0.0), window: Vec.filled(size, 0.0), head: 0, seen: 0,
         until_next: std.num.max(options.hop, 1), note: .None, pending: .None, recent: [], lost: 0, lost_at: 0,
     }
 }
