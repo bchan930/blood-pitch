@@ -6,7 +6,7 @@ Pitch detection and note maths for [Blood](https://github.com/anomalyco/blood): 
 
 ```blood
 deps: [
-    Dep { name: "pitch", source: .Git { url: "https://github.com/OWNER/blood-pitch", tag: "v0.1.0" }, caps: [] }
+    Dep { name: "pitch", source: .Git { url: "https://github.com/bchan930/blood-pitch", tag: "v0.1.0" }, caps: [] }
 ]
 ```
 
@@ -91,3 +91,7 @@ One `detect` call on 2,048 samples at 48 kHz took about 0.46 ms for a low E and 
 ## License
 
 MIT
+
+## Related
+
+Blood's official `pkg/audio` lists a `YinDetector` of its own. This package was written without having tried it; what it adds is the streaming tracker with note-on and note-off events, note names and cents, and instrument tunings, with no file-access permission needed (`caps: []`).
