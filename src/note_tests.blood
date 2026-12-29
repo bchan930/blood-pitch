@@ -1,0 +1,69 @@
+namespace pitch
+
+fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+fn full(hz: f64, o: NoteOptions) -> str { if Note.from_hz(hz, o) is .Some(n) { n.full_name() } else { "none" } }
+
+test "midi and hz are each other's inverse" {
+    for i in 0..1280 {
+        let m: f64 = i.to_f64() / 10.0
+        assert close(hz_to_midi(midi_to_hz(m, A4), A4), m, 0.000001)
+        assert close(hz_to_midi(midi_to_hz(m, 432.0), 432.0), m, 0.000001)
+    }
+    assert close(midi_to_hz(69.0, A4), 440.0, 0.0001)
+    assert close(midi_to_hz(60.0, A4), 261.6256, 0.0001)
+}
+
+test "cents" {
+    assert close(cents_between(220.0, 440.0), 1200.0, 0.000001)
+    assert close(cents_between(440.0, 220.0), -1200.0, 0.000001)
+    assert close(cents_between(440.0, midi_to_hz(69.2, A4)), 20.0, 0.000001)
+}
+
+test "names" {
+    assert full(440.0, .{}) == "A4"
+    assert full(82.41, .{}) == "E2"
+    assert full(261.63, .{}) == "C4"
+    assert full(466.16, .{}) == "A#4"
+    assert full(466.16, .{ flats: true }) == "Bb4"
+    assert full(246.94, .{}) == "B3"
+    assert full(midi_to_hz(0.0, A4), .{}) == "C-1"
+    assert full(midi_to_hz(-1.0, A4), .{}) == "B-2"
+    assert full(432.0, .{ a4: 432.0 }) == "A4"
+    for bad in [0.0f64, -5.0, 0.0 / 0.0, 1.0 / 0.0] { assert full(bad, .{}) == "none" }
+}
+
+test "a note says how far off it is" {
+    let .Some(n) = Note.from_hz(midi_to_hz(49.7, A4), .{}) else { assert false; return }
+    assert n.midi == 50 && close(n.cents, -30.0, 0.0001)
+}
+
+fn open(t: Tuning) -> str {
+    let all: Vec<str> = []
+    for i in 0..t.strings.len() { if fret_to_hz(t, i, 0) is .Some(hz) { all.push(full(hz, .{ a4: t.a4 })) } }
+    std.text.join(all, " ")
+}
+
+test "tunings" {
+    assert open(Tuning.guitar()) == "E2 A2 D3 G3 B3 E4"
+    assert open(Tuning.drop_d()) == "D2 A2 D3 G3 B3 E4"
+    assert open(Tuning.bass()) == "E1 A1 D2 G2"
+    assert open(Tuning.ukulele()) == "G4 C4 E4 A4"
+}
+
+test "frets" {
+    let g: Tuning = Tuning.guitar()
+    assert close(fret_to_hz(g, 0, 12) ?? 0.0, 164.8138, 0.001)
+    assert close(fret_to_hz(g, 1, 12) ?? 0.0, 220.0, 0.001)
+    assert fret_to_hz(g, 6, 0).is_none()
+}
+
+test "the nearest string" {
+    let g: Tuning = Tuning.guitar()
+    let .Some(a) = nearest_string(108.0, g) else { assert false; return }
+    assert a.string == 1 && close(a.hz, 110.0, 0.001) && close(a.cents, -31.77, 0.01)
+    let .Some(e) = nearest_string(1000.0, g) else { assert false; return }
+    assert e.string == 5
+    assert nearest_string(0.0, g).is_none()
+    assert nearest_string(100.0, .{ name: "none", strings: [] }).is_none()
+}

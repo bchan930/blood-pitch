@@ -1,0 +1,127 @@
+namespace pitch
+
+const TAU: f64 = 6.283185307179586
+const RATES: [f64; 2] = [44100.0, 48000.0]
+
+/// A sum of overtones; `parts[k]` is the strength of overtone k + 1. `fade` is how fast they die
+/// away, per second: higher ones faster, as on a string.
+fn tone(hz: f64, rate: f64, from: u64, n: u64, parts: [f64], fade: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in from..from + n {
+        let t: f64 = i.to_f64() / rate
+        let v: f64 = 0.0
+        for k in 0..parts.len() {
+            let h: f64 = k.to_f64() + 1.0
+            v += parts[k] * std.f64.exp(0.0 - fade * h * t) * std.f64.sin(TAU * hz * h * t + 0.7 * k.to_f64())
+        }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+fn noise(n: u64, start: u64) -> Vec<f32> {
+    let seed: u64 = start
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _i in 0..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        out.push(((seed >> 8).to_f64() / 8388608.0 * 0.6 - 0.3).to_f32())
+    }
+    out
+}
+
+/// The largest error in cents over 70 to 1,000 Hz, in steps of 37 cents. 9999 if a tone is not heard.
+fn worst(parts: [f64], fade: f64, from: u64) -> f64 {
+    let most: f64 = 0.0
+    for rate in RATES {
+        let hz: f64 = 70.0
+        while hz <= 1000.0 {
+            let off: f64 = if detect(tone(hz, rate, from, 2048, parts, fade), rate, .{}) is .Some(p) { std.f64.abs(cents_between(hz, p.hz)) } else { 9999.0 }
+            most = std.f64.max(most, off)
+            hz *= std.f64.pow(2.0, 37.0 / 1200.0)
+        }
+    }
+    most
+}
+
+fn report(what: str, cents: f64) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$what: worst error ${std.f64.round(cents * 1000.0) / 1000.0} cents")
+}
+
+test "sines from 70 to 1000 Hz" {
+    let off: f64 = worst([0.3], 0.0, 0)
+    provide { std.sys.Host } { report("sines", off) }
+    assert off < 5.0
+}
+
+test "plucked strings from 70 to 1000 Hz, fresh and fading" {
+    for from in [0u64, 4800, 24000] {
+        let off: f64 = worst([0.3, 0.2, 0.15, 0.08, 0.05, 0.03], 1.5, from)
+        provide { std.sys.Host } { report("plucked, from sample $from", off) }
+        assert off < 5.0
+    }
+}
+
+test "a missing fundamental is still the pitch" {
+    let off: f64 = worst([0.0, 0.2, 0.2, 0.15, 0.1], 0.0, 0)
+    provide { std.sys.Host } { report("missing fundamental", off) }
+    assert off < 5.0
+}
+
+test "a strong second harmonic does not raise the octave" {
+    let off: f64 = worst([0.1, 0.3, 0.1], 0.0, 0)
+    provide { std.sys.Host } { report("strong second harmonic", off) }
+    assert off < 5.0
+}
+
+test "silence, a constant and noise have no pitch" {
+    assert detect(Vec.filled<f32>(2048, 0.0), 48000.0, .{}).is_none()
+    assert detect(Vec.filled<f32>(2048, 0.5), 48000.0, .{}).is_none()
+    for rate in RATES { for seed in 1..51 { assert detect(noise(2048, seed * 7919), rate, .{}).is_none() } }
+}
+
+test "the gate, the range and the window are kept" {
+    let a: Vec<f32> = tone(220.0, 48000.0, 0, 2048, [0.1], 0.0)
+    assert detect(a, 48000.0, .{}).is_some()
+    assert detect(a, 48000.0, .{ gate: 0.08 }).is_none()
+    assert detect(a, 48000.0, .{ max_hz: 200.0 }).is_none()
+    assert detect(a, 48000.0, .{ min_hz: 300.0 }).is_none()
+    assert window_size(48000.0, .{}) == 1602
+    assert detect(a[0..1602], 48000.0, .{}).is_some()
+    assert detect(a[0..1601], 48000.0, .{}).is_none()
+}
+
+test "options that make no sense give no pitch" {
+    let a: Vec<f32> = tone(220.0, 48000.0, 0, 2048, [0.1], 0.0)
+    assert detect(a, 0.0, .{}).is_none()
+    assert detect(a, 0.0 / 0.0, .{}).is_none()
+    assert detect(a, 48000.0, .{ min_hz: 0.0 }).is_none()
+    assert detect(a, 48000.0, .{ min_hz: 500.0, max_hz: 400.0 }).is_none()
+    assert detect([], 48000.0, .{}).is_none()
+    a[100] = (0.0f64 / 0.0).to_f32()
+    assert detect(a, 48000.0, .{}).is_none()
+}
+
+test "level and clarity" {
+    let .Some(p) = detect(tone(440.0, 48000.0, 0, 2400, [0.5], 0.0), 48000.0, .{}) else { assert false; return }
+    assert std.f64.abs(p.rms - 0.35355) < 0.001
+    assert p.clarity > 0.99 && p.clarity <= 1.0
+}
+
+test "pcm16" {
+    let all: Vec<f32> = from_pcm16([0, 16384, -32768, 32767])
+    assert all[0].to_f64() == 0.0 && all[1].to_f64() == 0.5 && all[2].to_f64() == -1.0
+    assert all[3].to_f64() < 1.0 && all[3].to_f64() > 0.9999
+}
+
+test "time for one 2048-sample window" {
+    let low: Vec<f32> = tone(82.407, 48000.0, 0, 2048, [0.3, 0.2, 0.1], 0.0)
+    let hiss: Vec<f32> = noise(2048, 1)
+    let heard: u64 = 0
+    let a: u64 = std.perf.now_ns()
+    for _i in 0..50 { if detect(low, 48000.0, .{}).is_some() { heard += 1 } }
+    let b: u64 = std.perf.now_ns()
+    for _i in 0..50 { if detect(hiss, 48000.0, .{}).is_some() { heard += 1 } }
+    let c: u64 = std.perf.now_ns()
+    assert heard == 50
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("detect on 2048 samples: low E ${(b - a) / 50000} us, noise (every lag) ${(c - b) / 50000} us") }
+}

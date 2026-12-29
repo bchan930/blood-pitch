@@ -1,0 +1,96 @@
+namespace pitch
+
+/// 0.25 s of silence, 0.5 s of A2, 0.5 s of C3 straight after it, 0.3 s of silence, 0.4 s of C3.
+fn tune(rate: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for part in [(0.0f64, 0.25f64), (110.0, 0.5), (130.8128, 0.5), (0.0, 0.3), (130.8128, 0.4)] {
+        let n: u64 = (part.1 * rate).to_u64()
+        let s: Vec<f32> = if part.0 > 0.0 { tone(part.0, rate, 0, n, [0.3, 0.2, 0.1], 1.0) } else { Vec.filled(n, 0.0) }
+        for v in s { out.push(v) }
+    }
+    out
+}
+
+fn words(e: Event) -> str {
+    match e {
+        .NoteOn { at, hz } => "on $at $hz",
+        .NoteOff { at, hz } => "off $at $hz",
+    }
+}
+
+fn play(sound: [f32], rate: f64, block: u64) -> Vec<Event> {
+    let t: Tracker = Tracker.new(rate, .{})
+    let out: Vec<Event> = []
+    let at: u64 = 0
+    while at < sound.len() {
+        let to: u64 = std.num.min(at + block, sound.len())
+        for e in t.push(sound[at..to]) { out.push(e) }
+        at = to
+    }
+    if t.finish() is .Some(e) { out.push(e) }
+    out
+}
+
+test "notes begin and end" {
+    for rate in [44100.0f64, 48000.0] {
+        let all: Vec<Event> = play(tune(rate), rate, 512)
+        assert all.len() == 6
+        let hz: [f64; 3] = [110.0, 130.8128, 130.8128]
+        let begins: [f64; 3] = [0.25, 0.75, 1.55]
+        let ends: [f64; 3] = [0.75, 1.25, 1.95]
+        for i in 0..3 {
+            let .NoteOn { at: on, hz: a } = all[2 * i] else { assert false; return }
+            let .NoteOff { at: off, hz: b } = all[2 * i + 1] else { assert false; return }
+            assert std.f64.abs(cents_between(hz[i], a)) < 20.0
+            assert std.f64.abs(cents_between(hz[i], b)) < 10.0
+            assert std.f64.abs(on.to_f64() / rate - begins[i]) < 0.06
+            assert std.f64.abs(off.to_f64() / rate - ends[i]) < 0.06
+        }
+    }
+}
+
+test "the block size makes no difference" {
+    let sound: Vec<f32> = tune(48000.0)
+    let whole: Vec<Event> = play(sound, 48000.0, sound.len())
+    for block in [1u64, 100, 512, 1023, 4096] {
+        let cut: Vec<Event> = play(sound, 48000.0, block)
+        assert cut.len() == whole.len()
+        for i in 0..cut.len() { assert words(cut[i]) == words(whole[i]) }
+    }
+}
+
+test "the pitch while a note sounds, and none before and after" {
+    let t: Tracker = Tracker.new(48000.0, .{})
+    assert t.pitch().is_none()
+    let _ = t.push(tone(196.0, 48000.0, 0, 9600, [0.3, 0.1], 0.0))
+    let .Some(p) = t.pitch() else { assert false; return }
+    assert std.f64.abs(cents_between(196.0, p.hz)) < 5.0
+    assert t.push(Vec.filled<f32>(9600, 0.0)).len() == 1
+    assert t.pitch().is_none()
+    assert t.finish().is_none()
+}
+
+test "a blip is no note, and noise and silence make none" {
+    let t: Tracker = Tracker.new(48000.0, .{ min_note_ms: 80.0 })
+    let sound: Vec<f32> = Vec.filled(4800, 0.0)
+    for v in tone(440.0, 48000.0, 0, 1500, [0.3], 0.0) { sound.push(v) }
+    for _i in 0..9600 { sound.push(0.0) }
+    for v in noise(24000, 99) { sound.push(v) }
+    assert t.push(sound).is_empty()
+}
+
+test "a small bend stays one note and a semitone starts a new one" {
+    for step in [(50.0f64, 1u64), (100.0f64, 3u64)] {
+        let t: Tracker = Tracker.new(48000.0, .{})
+        let n: u64 = t.push(tone(220.0, 48000.0, 0, 12000, [0.3], 0.0)).len()
+        n += t.push(tone(220.0 * std.f64.pow(2.0, step.0 / 1200.0), 48000.0, 0, 12000, [0.3], 0.0)).len()
+        assert n == step.1
+    }
+}
+
+test "a bass low E is heard with a longer window" {
+    let t: Tracker = Tracker.new(48000.0, .{ detect: .{ min_hz: 38.0 } })
+    let _ = t.push(tone(41.2034, 48000.0, 0, 24000, [0.2, 0.2, 0.1], 0.0))
+    let .Some(p) = t.pitch() else { assert false; return }
+    assert std.f64.abs(cents_between(41.2034, p.hz)) < 5.0
+}
