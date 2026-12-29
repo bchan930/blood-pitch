@@ -1,0 +1,79 @@
+/// Prints the notes in a 16-bit mono WAV file: `wav_notes FILE.wav`.
+namespace wav_notes
+
+struct BadWav { why: str }
+
+struct Wav { rate: u64, samples: Vec<f32> }
+
+fn number(b: [u8], at: u64, size: u64) -> u64 fails { BadWav } {
+    if at + size > b.len() { fail BadWav { why: "the file is cut short" } }
+    let v: u64 = 0
+    for i in 0..size { v = v * 256 + b[at + size - 1 - i].to_u64() }
+    v
+}
+
+/// Walks the RIFF chunks up to the sound.
+fn read_wav(b: [u8]) -> Wav fails { BadWav } {
+    if number(b, 0, 4)? != 0x46464952 || number(b, 8, 4)? != 0x45564157 { fail BadWav { why: "not a WAV file" } }
+    let at: u64 = 12
+    let rate: u64 = 0
+    while at + 8 <= b.len() {
+        let id: u64 = number(b, at, 4)?
+        let size: u64 = number(b, at + 4, 4)?
+        at += 8
+        if id == 0x20746d66 {
+            if number(b, at, 2)? != 1 || number(b, at + 2, 2)? != 1 || number(b, at + 14, 2)? != 16 {
+                fail BadWav { why: "only 16-bit mono PCM is read" }
+            }
+            rate = number(b, at + 4, 4)?
+        }
+        if id == 0x61746164 {
+            if rate == 0 { fail BadWav { why: "the format is missing" } }
+            let pcm: Vec<i16> = []
+            for i in 0..std.num.min(size, b.len() - at) / 2 {
+                let v: i64 = number(b, at + 2 * i, 2)?.to_i64()
+                pcm.push((if v > 32767 { v - 65536 } else { v }).to_i16())
+            }
+            return .{ rate, samples: pitch.from_pcm16(pcm) }
+        }
+        at += size + size % 2
+    }
+    fail BadWav { why: "there is no sound in it" }
+}
+
+fn line(e: pitch.Event, rate: f64) -> str {
+    match e {
+        .NoteOn { at, hz } => {
+            let .Some(n) = pitch.Note.from_hz(hz, .{}) else { return "" }
+            "${ms(at, rate)} ms  on   ${n.full_name()}  ${std.f64.round(hz * 10.0) / 10.0} Hz  ${std.f64.round(n.cents).to_i64()} cents\n"
+        }
+        .NoteOff { at, .. } => "${ms(at, rate)} ms  off\n",
+    }
+}
+
+fn ms(at: u64, rate: f64) -> u64 { (at.to_f64() * 1000.0 / rate).to_u64() }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: wav_notes FILE.wav")
+            return 2
+        }
+        let bytes: Vec<u8> = std.sys.Fs.read(args[0]) catch { _ => {
+            std.sys.Stdio.eprintln("cannot read ${args[0]}")
+            return 1
+        } }
+        let wav: Wav = read_wav(bytes) catch { BadWav { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        } }
+        let rate: f64 = wav.rate.to_f64()
+        let tracker: pitch.Tracker = pitch.Tracker.new(rate, .{})
+        let out: str = ""
+        for e in tracker.push(wav.samples) { out.push(line(e, rate)) }
+        if tracker.finish() is .Some(e) { out.push(line(e, rate)) }
+        std.sys.Stdio.write_out(out) catch { _ => return 1 }
+        0
+    }
+}

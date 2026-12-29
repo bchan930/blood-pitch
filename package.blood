@@ -1,0 +1,8 @@
+/// Pitch detection and note maths for monophonic audio. Pure Blood: no FFI and no host access.
+Package {
+    name: "pitch"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: [.Stdio]
+}

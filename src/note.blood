@@ -1,0 +1,54 @@
+/// Note names, MIDI numbers and cents, in twelve-tone equal temperament.
+namespace pitch
+
+/// The usual tuning reference: the A above middle C, in Hz.
+pub const A4: f64 = 440.0
+
+const SHARPS: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+const FLATS: [str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+
+/// The MIDI note number of a frequency, with its fraction. `a4` is note 69. `hz` must be above 0.
+pub fn hz_to_midi(hz: f64, a4: f64) -> f64 { 69.0 + cents_between(a4, hz) / 100.0 }
+
+/// The frequency of a MIDI note number, which may have a fraction.
+pub fn midi_to_hz(midi: f64, a4: f64) -> f64 { a4 * std.f64.pow(2.0, (midi - 69.0) / 12.0) }
+
+/// How far `b` is above `a`, in cents (hundredths of a semitone). Negative if below. Both must be above 0.
+pub fn cents_between(a: f64, b: f64) -> f64 { 1200.0 * std.f64.ln(b / a) / std.f64.ln(2.0) }
+
+/// How `Note.from_hz` names notes.
+@derive(Copy)
+pub struct NoteOptions {
+    /// Frequency of A4.
+    pub a4: f64 = 440.0
+    /// `Bb` instead of `A#`.
+    pub flats: bool = false
+}
+
+/// The note nearest to a frequency.
+pub struct Note {
+    /// MIDI number: 60 is middle C, 69 is A4.
+    pub midi: i32
+    /// Name without the octave, such as `F#`.
+    pub name: str
+    /// Scientific octave: middle C is C4.
+    pub octave: i32
+    /// How far the frequency is above (or, if negative, below) the note: -50 to 50.
+    pub cents: f64
+}
+
+/// The note nearest to `hz`. `None` unless `hz` and `a4` are from 0.001 to 1,000,000.
+pub fn Note.from_hz(hz: f64, options: NoteOptions) -> Option<Note> {
+    if !is_frequency(hz) || !is_frequency(options.a4) { return .None }
+    let exact: f64 = hz_to_midi(hz, options.a4)
+    let whole: f64 = std.f64.round(exact)
+    let midi: i32 = whole.to_i32()
+    let step: i32 = (midi % 12 + 12) % 12
+    let name: str = if options.flats { FLATS[step.to_u64()].clone() } else { SHARPS[step.to_u64()].clone() }
+    .Some(.{ midi, name, octave: (midi - step) / 12 - 1, cents: (exact - whole) * 100.0 })
+}
+
+/// Name and octave, such as `F#3`.
+pub fn Note.full_name(note: Note) -> str { "${note.name}${note.octave}" }
+
+fn is_frequency(hz: f64) -> bool { hz >= 0.001 && hz <= 1000000.0 }

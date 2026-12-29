@@ -1,0 +1,54 @@
+/// Tunings of fretted instruments.
+namespace pitch
+
+/// The open strings of an instrument.
+pub struct Tuning {
+    pub name: str
+    /// MIDI numbers of the open strings, in the order they lie on the neck. On a guitar the thick
+    /// low E comes first.
+    pub strings: Vec<i32>
+    /// Frequency of A4.
+    pub a4: f64 = 440.0
+}
+
+/// Six-string guitar: E2 A2 D3 G3 B3 E4.
+pub fn Tuning.guitar() -> Tuning { .{ name: "Guitar", strings: [40, 45, 50, 55, 59, 64] } }
+/// Guitar with the low E a whole tone down: D2 A2 D3 G3 B3 E4.
+pub fn Tuning.drop_d() -> Tuning { .{ name: "Drop D", strings: [38, 45, 50, 55, 59, 64] } }
+/// Four-string bass: E1 A1 D2 G2. Set `Options.min_hz` to about 38 to hear the low E.
+pub fn Tuning.bass() -> Tuning { .{ name: "Bass", strings: [28, 33, 38, 43] } }
+/// Ukulele with a high G: G4 C4 E4 A4.
+pub fn Tuning.ukulele() -> Tuning { .{ name: "Ukulele", strings: [67, 60, 64, 69] } }
+
+/// The open string nearest to a frequency.
+@derive(Copy)
+pub struct StringMatch {
+    /// Index into `Tuning.strings`.
+    pub string: u64
+    /// What the open string should sound at.
+    pub hz: f64
+    /// How far the sound is above (or, if negative, below) that: tighten the string if negative.
+    pub cents: f64
+}
+
+/// The open string nearest to `hz`, for a tuner. `None` if `hz` is no frequency or there are no strings.
+pub fn nearest_string(hz: f64, tuning: Tuning) -> Option<StringMatch> {
+    if !is_frequency(hz) || !is_frequency(tuning.a4) { return .None }
+    let best: Option<StringMatch> = .None
+    let off: f64 = 0.0
+    for i in 0..tuning.strings.len() {
+        let open: f64 = midi_to_hz(tuning.strings[i].to_f64(), tuning.a4)
+        let cents: f64 = cents_between(open, hz)
+        if best.is_none() || std.f64.abs(cents) < off {
+            best = .Some(.{ string: i, hz: open, cents })
+            off = std.f64.abs(cents)
+        }
+    }
+    best
+}
+
+/// The frequency of a fretted note; fret 0 is the open string. `None` if there is no such string.
+pub fn fret_to_hz(tuning: Tuning, string: u64, fret: u32) -> Option<f64> {
+    if string >= tuning.strings.len() { return .None }
+    .Some(midi_to_hz(tuning.strings[string].to_f64() + fret.to_f64(), tuning.a4))
+}

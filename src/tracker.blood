@@ -1,0 +1,161 @@
+/// Follows the pitch of a stream of sound and says when notes begin and end.
+namespace pitch
+
+/// Settings for `Tracker`.
+@derive(Copy)
+pub struct TrackerOptions {
+    pub detect: Options = .{}
+    /// Samples per analysis. Raised to `window_size` if it is less.
+    pub window: u64 = 2048
+    /// Samples between analyses.
+    pub hop: u64 = 512
+    /// A pitch must hold this long before it is a note.
+    pub min_note_ms: f64 = 30.0
+    /// A note ends once there has been no pitch for this long.
+    pub release_ms: f64 = 50.0
+    /// A pitch this far from where the note began is a new note.
+    pub change_cents: f64 = 80.0
+}
+
+/// A note that began or ended. `at` counts samples from the start of the stream, up to the end of
+/// the analysis window in which the change was first seen.
+@derive(Copy)
+pub enum Event {
+    NoteOn { at: u64, hz: f64 }
+    NoteOff { at: u64, hz: f64 }
+}
+
+/// A note being heard or waited for.
+@derive(Copy)
+struct Held { at: u64, hz: f64, count: u64 }
+
+/// Follows one monophonic stream. Make it with `Tracker.new` and feed it with `push`.
+pub struct Tracker {
+    priv sample_rate: f64
+    priv options: TrackerOptions
+    priv ring: Vec<f32>
+    priv window: Vec<f32>
+    priv head: u64
+    priv seen: u64
+    priv until_next: u64
+    priv note: Option<Held>
+    priv pending: Option<Held>
+    priv recent: Vec<Pitch>
+    priv lost: u64
+    priv lost_at: u64
+}
+
+/// Pitches in the median that smooths `Tracker.pitch`.
+const SMOOTH: u64 = 5
+
+pub fn Tracker.new(sample_rate: f64, options: TrackerOptions) -> Tracker {
+    let size: u64 = std.num.max(std.num.max(options.window, window_size(sample_rate, options.detect)), 1)
+    .{
+        sample_rate, options, ring: Vec.filled(size, 0.0), window: Vec.filled(size, 0.0), head: 0, seen: 0,
+        until_next: std.num.max(options.hop, 1), note: .None, pending: .None, recent: [], lost: 0, lost_at: 0,
+    }
+}
+
+/// Takes the next samples, as many or as few as there are, and returns what happened in them.
+/// The events do not depend on how the stream is cut into blocks.
+pub fn Tracker.push(mut t: Tracker, samples: [f32]) -> Vec<Event> {
+    let events: Vec<Event> = []
+    for s in samples {
+        t.ring[t.head] = s
+        t.head = if t.head + 1 == t.ring.len() { 0 } else { t.head + 1 }
+        t.seen += 1
+        t.until_next -= 1
+        if t.until_next == 0 {
+            t.until_next = std.num.max(t.options.hop, 1)
+            step(mut t, mut events)
+        }
+    }
+    events
+}
+
+/// The note that is sounding, smoothed with a median over the last few analyses.
+pub fn Tracker.pitch(t: Tracker) -> Option<Pitch> {
+    if t.note.is_none() || t.recent.is_empty() { return .None }
+    .Some(median(t.recent))
+}
+
+/// Ends the stream: the `NoteOff` of a note that still sounds, if any. The tracker can then start anew.
+pub fn Tracker.finish(mut t: Tracker) -> Option<Event> {
+    let last: Option<Event> = .None
+    if t.pitch() is .Some(p) { last = .Some(.NoteOff { at: t.seen, hz: p.hz }) }
+    t = Tracker.new(t.sample_rate, t.options)
+    last
+}
+
+fn step(mut t: Tracker, mut events: Vec<Event>) {
+    let size: u64 = t.ring.len()
+    for i in 0..size {
+        let from: u64 = t.head + i
+        t.window[i] = t.ring[if from >= size { from - size } else { from }]
+    }
+    let .Some(p) = detect(t.window, t.sample_rate, t.options.detect) else {
+        t.pending = .None
+        if t.lost == 0 { t.lost_at = t.seen }
+        t.lost += 1
+        if t.note.is_some() && t.lost >= hops(t, t.options.release_ms) { end_note(mut t, t.lost_at, mut events) }
+        return
+    }
+    t.lost = 0
+    if t.note is .Some(n) {
+        if std.f64.abs(cents_between(n.hz, p.hz)) <= t.options.change_cents {
+            t.pending = .None
+            remember(mut t, p)
+            return
+        }
+    }
+    let held: Held = .{ at: t.seen, hz: p.hz, count: 1 }
+    if t.pending is .Some(w) {
+        // (the newest pitch counts: just after the attack it is still settling)
+        if std.f64.abs(cents_between(w.hz, p.hz)) <= 50.0 { held = .{ at: w.at, hz: p.hz, count: w.count + 1 } }
+    }
+    if held.count < hops(t, t.options.min_note_ms) {
+        t.pending = .Some(held)
+        return
+    }
+    end_note(mut t, held.at, mut events)
+    t.pending = .None
+    t.note = .Some(held)
+    remember(mut t, p)
+    events.push(.NoteOn { at: held.at, hz: held.hz })
+}
+
+fn end_note(mut t: Tracker, at: u64, mut events: Vec<Event>) {
+    if t.pitch() is .Some(p) { events.push(.NoteOff { at, hz: p.hz }) }
+    t.note = .None
+    t.recent.clear()
+}
+
+fn remember(mut t: Tracker, p: Pitch) {
+    if t.recent.len() < SMOOTH {
+        t.recent.push(p)
+        return
+    }
+    for i in 1..SMOOTH { t.recent[i - 1] = t.recent[i] }
+    t.recent[SMOOTH - 1] = p
+}
+
+/// A time as a number of analyses, at least one.
+fn hops(t: Tracker, ms: f64) -> u64 {
+    let n: f64 = std.f64.ceil(ms / 1000.0 * t.sample_rate / std.num.max(t.options.hop, 1).to_f64())
+    if n >= 1.0 && n < 1000000000.0 { n.to_u64() } else { 1 }
+}
+
+/// The one in the middle by frequency.
+fn median(all: Vec<Pitch>) -> Pitch {
+    let sorted: Vec<Pitch> = all.clone()
+    for i in 1..sorted.len() {
+        let k: u64 = i
+        while k > 0 && sorted[k - 1].hz > sorted[k].hz {
+            let x: Pitch = sorted[k]
+            sorted[k] = sorted[k - 1]
+            sorted[k - 1] = x
+            k -= 1
+        }
+    }
+    sorted[sorted.len() / 2]
+}

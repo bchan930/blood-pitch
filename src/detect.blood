@@ -1,0 +1,111 @@
+/// Pitch detection with the YIN method (de Cheveigne and Kawahara, 2002).
+namespace pitch
+
+/// Settings for `detect`.
+@derive(Copy)
+pub struct Options {
+    /// Lowest frequency to look for. The window must hold two periods of it.
+    pub min_hz: f64 = 60.0
+    /// Highest frequency to look for.
+    pub max_hz: f64 = 1200.0
+    /// How unlike itself one period later the sound may be, 0 to 1. Lower is stricter.
+    pub threshold: f64 = 0.15
+    /// Sound with an RMS level at or below this counts as silence. Full scale is 1.
+    pub gate: f64 = 0.005
+}
+
+/// A detected pitch.
+@derive(Copy)
+pub struct Pitch {
+    /// Fundamental frequency.
+    pub hz: f64
+    /// How periodic the sound is, 0 to 1. A clean tone is close to 1.
+    pub clarity: f64
+    /// RMS level around the mean, so a DC offset does not count.
+    pub rms: f64
+}
+
+/// The fewest samples `detect` needs for these options, or 0 if the options make no sense.
+pub fn window_size(sample_rate: f64, options: Options) -> u64 {
+    if !is_usable(sample_rate, options) { return 0 }
+    2 * longest_lag(sample_rate, options) + 2
+}
+
+/// The pitch of a window of mono samples (-1 to 1). `None` for silence, noise, a pitch outside
+/// `min_hz..max_hz`, fewer than `window_size` samples, or options that make no sense.
+/// The whole slice is analysed; 2,048 samples at 44.1 or 48 kHz suit the default options.
+pub fn detect(samples: [f32], sample_rate: f64, options: Options) -> Option<Pitch> {
+    let needed: u64 = window_size(sample_rate, options)
+    if needed == 0 || samples.len() < needed { return .None }
+    let rms: f64 = level(samples)
+    if !(rms > options.gate) { return .None } // (also refuses NaN)
+
+    let most: u64 = longest_lag(sample_rate, options)
+    let least: u64 = std.num.max(std.f64.floor(sample_rate / options.max_hz).to_u64(), 2)
+    let n: u64 = samples.len() - most - 1
+    // The last three differences: raw ones for the parabola, normalised ones to find the dip.
+    let raw2: f64 = 0.0
+    let raw1: f64 = 0.0
+    let norm1: f64 = 1.0
+    let sum: f64 = 0.0
+    for lag in 1..most + 2 {
+        let raw: f64 = difference(samples, lag, n)
+        sum += raw
+        let norm: f64 = if sum > 0.0 { raw * lag.to_f64() / sum } else { 1.0 }
+        // The first dip that is deep enough is the period. Later ones are its multiples.
+        if lag > 2 && norm1 < options.threshold && norm >= norm1 {
+            let best: u64 = lag - 1
+            if best < least { return .None } // (higher than max_hz)
+            let hz: f64 = sample_rate / (best.to_f64() + lowest(raw2, raw1, raw))
+            return .Some(.{ hz, clarity: std.f64.clamp(1.0 - norm1, 0.0, 1.0), rms })
+        }
+        raw2 = raw1
+        raw1 = raw
+        norm1 = norm
+    }
+    .None
+}
+
+/// 16-bit PCM samples as `f32` from -1 to 1.
+pub fn from_pcm16(samples: [i16]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(samples.len())
+    for s in samples { out.push((s.to_f64() / 32768.0).to_f32()) }
+    out
+}
+
+fn is_usable(sample_rate: f64, o: Options) -> bool {
+    sample_rate > 0.0 && sample_rate <= 10000000.0 && o.min_hz >= 1.0 && o.max_hz > o.min_hz && o.min_hz < sample_rate / 4.0
+}
+
+fn longest_lag(sample_rate: f64, o: Options) -> u64 { std.f64.ceil(sample_rate / o.min_hz).to_u64() }
+
+fn level(samples: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    let squares: f64 = 0.0
+    for s in samples {
+        let v: f64 = s.to_f64()
+        sum += v
+        squares += v * v
+    }
+    let n: f64 = samples.len().to_f64()
+    let mean: f64 = sum / n
+    std.f64.sqrt(std.f64.max(squares / n - mean * mean, 0.0))
+}
+
+/// The squared difference between the sound and itself `lag` samples later, over `n` samples.
+fn difference(samples: [f32], lag: u64, n: u64) -> f64 {
+    let a: [f32] = samples[0..n]
+    let b: [f32] = samples[lag..lag + n]
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let e: f64 = a[i].to_f64() - b[i].to_f64()
+        sum += e * e
+    }
+    sum
+}
+
+/// Where the parabola through three neighbours is lowest, from the middle one.
+fn lowest(a: f64, b: f64, c: f64) -> f64 {
+    let bend: f64 = a - 2.0 * b + c
+    if bend > 0.0 { std.f64.clamp((a - c) / (2.0 * bend), -1.0, 1.0) } else { 0.0 }
+}
