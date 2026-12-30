@@ -1,5 +1,7 @@
 # blood-pitch
 
+[![BloodPkg](https://bloodpkg.org/badge/bchan930/blood-pitch.svg)](https://bloodpkg.org/pkg/bchan930/blood-pitch/)
+
 Pitch detection and note maths for [Blood](https://github.com/anomalyco/blood): which note is in this sound, how far out of tune is it, and when did it begin and end. It is for tuners, music games, practice tools and audio-to-MIDI. The package is called `pitch`. It is pure Blood with no FFI and no host access (`caps: []`), so it has no platform code. It has been run natively on Windows and as WebAssembly (`wasm32-wasi`). Bring your own samples: a microphone, a file or a socket.
 
 ## Install
